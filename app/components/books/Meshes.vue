@@ -55,6 +55,7 @@ import { fromHex, readableOn, toHex } from '#layers/regal/app/utils/covers/palet
 import type { RGB } from '#layers/regal/app/utils/covers/palette'
 import { createSpin, dragSpin, glideSpin, resetSpin, spinQuaternion, startSettle, stopGlide } from '#layers/regal/app/utils/books/spin'
 import type { Spin, SpinMode } from '#layers/regal/app/utils/books/spin'
+import { FLICK_REST_MS, isFlick, smoothSpeed } from '#layers/regal/app/utils/books/flick'
 
 const props = withDefaults(defineProps<{
   poses: BookPose[]
@@ -635,7 +636,7 @@ function setOpacity(entry: BookMaterials, opacity: number) {
 
 const { camera, controls, renderer } = useTres()
 const { onBeforeRender } = useLoop()
-const { pickedId, face, putAway } = useBookPick()
+const { pickedId, face, putAway, flip } = useBookPick()
 const reducedMotion = usePreferredReducedMotion()
 const reduced = computed(() => reducedMotion.value === 'reduce')
 
@@ -1084,8 +1085,8 @@ function settleSpin(spin: Spin, seconds: number) {
 let dragging = false
 let lastX = 0
 let lastY = 0
+let dragSpeed = 0
 let lastMoveAt = 0
-
 function onPointerDown(event: PointerEvent) {
   if (!pickedId.value) return
   const spin = motionFor(pickedId.value).spin
@@ -1094,6 +1095,7 @@ function onPointerDown(event: PointerEvent) {
   dragging = true
   lastX = event.clientX
   lastY = event.clientY
+  dragSpeed = 0
   lastMoveAt = event.timeStamp
 }
 
@@ -1105,6 +1107,7 @@ function onPointerMove(event: PointerEvent) {
   const dx = event.clientX - lastX
   const dy = event.clientY - lastY
   const ms = Math.max(1, event.timeStamp - lastMoveAt)
+  dragSpeed = smoothSpeed(dragSpeed, dx, ms)
   lastX = event.clientX
   lastY = event.clientY
   lastMoveAt = event.timeStamp
@@ -1113,10 +1116,14 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp(event: PointerEvent) {
-  // Held still before letting go: no glide.
-  if (dragging && pickedId.value && event.timeStamp - lastMoveAt >= 80) stopGlide(motionFor(pickedId.value).spin)
+  // A quick sideways flick turns the picked Book over, as the row does
+  // (utils/books/flick.ts); held still before letting go: no glide.
+  const idleMs = event.timeStamp - lastMoveAt
+  const flicked = isFlick({ dragging, speed: dragSpeed, idleMs })
+  if (dragging && pickedId.value && idleMs >= FLICK_REST_MS) stopGlide(motionFor(pickedId.value).spin)
   dragging = false
   if (pickedId.value) setCursor('grab')
+  if (flicked && pickedId.value) flip()
 }
 
 function onKey(event: KeyboardEvent) {
