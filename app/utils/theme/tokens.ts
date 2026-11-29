@@ -108,6 +108,32 @@ export function floorShadowStrength(tokens: Readonly<Record<string, string>>, sc
   return Math.min(FLOOR_SHADOW_MAX, Math.max(0, value))
 }
 
+/**
+ * The Stack's date separators (app/components/stack/Separators.vue) by scheme:
+ * Regal's paper-ink in the light theme (the constants the separators always
+ * used); warm ink on the dark surface in the dark theme (the dark set's ink,
+ * muted and accent over the raised surface, as `regal-theme.css` resolves
+ * them). A host's `--regal-*` tokens still win for everything else; the 3D
+ * meshes read these because canvas textures and three.js materials cannot read
+ * CSS custom properties.
+ */
+export interface SeparatorColors {
+  ink: string
+  paper: string
+  accent: string
+  muted: string
+}
+
+export const SEPARATOR_COLORS: Readonly<Record<RegalScheme, SeparatorColors>> = Object.freeze({
+  light: { ink: '#2C2C2A', paper: '#F5F2EB', accent: '#B93E2E', muted: '#6B6B69' },
+  dark: { ink: '#ECE8DF', paper: '#262420', accent: '#E0705F', muted: '#A8A399' },
+})
+
+/** The Stack separators' colours for the scheme Regal's UI resolved (`useRegalUi().scheme`). */
+export function separatorColors(scheme: RegalScheme): SeparatorColors {
+  return SEPARATOR_COLORS[scheme]
+}
+
 /** The veil behind a Book taken out of RegalBooksRow: how opaque it is in the card, and broken out over the viewport (today's look). */
 export const VEIL_OPACITY_CARD = 0.72
 export const VEIL_OPACITY_FULL = 0.9

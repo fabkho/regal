@@ -21,6 +21,7 @@ import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js'
 import type { StackSeparator } from '#layers/regal/app/utils/stack/layout'
 import type { SeparatorStyle } from '#layers/regal/app/utils/stack/separators'
 import { labelEm, MONO_ADVANCE, MONO_CAP, separatorRoom } from '#layers/regal/app/utils/stack/separators'
+import { SEPARATOR_COLORS, separatorColors } from '#layers/regal/app/utils/theme/tokens'
 
 const props = defineProps<{
   separators: StackSeparator[]
@@ -29,10 +30,20 @@ const props = defineProps<{
   stackHeight: number
 }>()
 
-const INK = '#2C2C2A'
-const ACCENT = '#B93E2E'
-const PAPER = '#F5F2EB'
-const MUTED = '#6B6B69'
+const { scheme } = useRegalUi()
+/**
+ * Ink on paper in the light theme, warm ink on the dark surface in the dark
+ * one (theme/tokens.ts `separatorColors`). Plain variables, not computed:
+ * `sync()` sets them from the scheme before every build, so each separator is
+ * drawn in the scheme it was built in (and a scheme change rebuilds them, as a
+ * look change does).
+ */
+let INK = SEPARATOR_COLORS.light.ink
+let ACCENT = SEPARATOR_COLORS.light.accent
+let PAPER = SEPARATOR_COLORS.light.paper
+let MUTED = SEPARATOR_COLORS.light.muted
+/** The volume's count on its ink spine: the accent lightened to read on it (light), the accent itself (dark). */
+let COUNT = '#D9644F'
 const FONT = '"IBM Plex Mono", ui-monospace, monospace'
 /** The pile's footprint: Books lie with their height along x, their depth along z. */
 const PILE_WIDTH = 0.27
@@ -147,8 +158,8 @@ function buildSlab(separator: StackSeparator): Built {
   const countWidth = context.measureText(count).width
   context.textAlign = 'right'
   context.fillText(count, canvas.width - pad, mid + big * 0.04)
-  // Hairline between date and count.
-  context.fillStyle = 'rgba(44, 44, 42, 0.35)'
+  // Hairline between date and count: the ink at a third.
+  context.fillStyle = `#${new Color(INK).getHexString()}59`
   context.fillRect(labelEnd + big * 0.6, mid - 1, canvas.width - pad - countWidth - big * 0.6 - (labelEnd + big * 0.6), 2)
 
   const front = canvasTexture(canvas)
@@ -394,7 +405,8 @@ function buildVolume(separator: StackSeparator): Built {
   context.fillStyle = INK
   context.fillRect(0, 0, canvas.width, canvas.height)
   // Two thin paper bands near the ends, like a cloth binding's.
-  context.fillStyle = 'rgba(245, 242, 235, 0.55)'
+  // Two thin paper bands near the ends, like a cloth binding's.
+  context.fillStyle = `#${new Color(PAPER).getHexString()}8c`
   const band = Math.max(2, canvas.height * 0.04)
   for (const x of [canvas.height * 0.5, canvas.width - canvas.height * 0.5 - band]) context.fillRect(x, canvas.height * 0.18, band, canvas.height * 0.64)
   const mid = canvas.height / 2
@@ -408,7 +420,7 @@ function buildVolume(separator: StackSeparator): Built {
   context.fillText(separator.label, canvas.width * 0.42, mid + big * 0.05)
   context.font = `500 ${big * 0.55}px ${FONT}`
   context.letterSpacing = `${big * 0.08}px`
-  context.fillStyle = '#D9644F'
+  context.fillStyle = COUNT
   context.fillText(count, canvas.width * 0.8, mid + big * 0.05)
   const spine = canvasTexture(canvas)
   b.textures.push(spine)
@@ -457,6 +469,13 @@ const sizeBucket = (room: number) => Math.round(Math.min(room, 0.05) * 1000)
 
 function sync() {
   if (import.meta.server || !canvasFontReady.value) return
+  // The scheme's colours, before any build below reads them.
+  const palette = separatorColors(scheme.value)
+  INK = palette.ink
+  ACCENT = palette.accent
+  PAPER = palette.paper
+  MUTED = palette.muted
+  COUNT = scheme.value === 'dark' ? palette.accent : '#D9644F'
   const rooms = separatorRoom(props.separators, props.stackHeight)
   const byId = new Map(shown.value.map(item => [item.id, item]))
   const next: Shown[] = []
@@ -464,7 +483,7 @@ function sync() {
   for (const separator of props.separators) {
     const room = rooms.get(separator.key) ?? 0
     const sized = props.look !== 'slab' && props.look !== 'volume'
-    const id = [props.look, separator.key, separator.label, separator.count, separator.thickness, sized ? sizeBucket(room) : '', fontReady.value].join('|')
+    const id = [scheme.value, props.look, separator.key, separator.label, separator.count, separator.thickness, sized ? sizeBucket(room) : '', fontReady.value].join('|')
     const current = byId.get(id)
     used.add(id)
     if (current) {
@@ -485,7 +504,7 @@ function sync() {
   shown.value = next
 }
 
-watch([() => props.separators, () => props.look, () => props.stackHeight, fontReady, canvasFontReady], sync, { immediate: true })
+watch([() => props.separators, () => props.look, () => props.stackHeight, fontReady, canvasFontReady, scheme], sync, { immediate: true })
 
 function setOpacity(item: Shown, opacity: number) {
   const opaque = opacity >= 0.995

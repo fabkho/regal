@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { FLOOR_SHADOW_MAX, floorShadowStrength, hostThemeOf, nearestHostTheme, normalizeTheme, REGAL_TOKENS, resolveScheme, ROW_SHEET_TOKENS, VEIL_OPACITY_CARD, VEIL_OPACITY_FULL, veilOpacity } from '#layers/regal/app/utils/theme/tokens'
+import { FLOOR_SHADOW_MAX, floorShadowStrength, hostThemeOf, nearestHostTheme, normalizeTheme, REGAL_TOKENS, resolveScheme, ROW_SHEET_TOKENS, SEPARATOR_COLORS, separatorColors, VEIL_OPACITY_CARD, VEIL_OPACITY_FULL, veilOpacity } from '#layers/regal/app/utils/theme/tokens'
 import { parseRgb } from '#layers/regal/app/utils/theme/color'
 
 const css = readFileSync(new URL('../../app/assets/css/regal-theme.css', import.meta.url), 'utf8')
@@ -120,6 +120,20 @@ describe('floorShadowStrength (the Books\' shadow on the floor)', () => {
     expect(floorShadowStrength({ '--_regal-floor-shadow': '-1' }, 'light')).toBe(0)
     expect(floorShadowStrength({ '--_regal-floor-shadow': 'none' }, 'dark')).toBe(0)
     expect(floorShadowStrength({ '--_regal-floor-shadow': 'none' }, 'light')).toBe(1)
+  })
+})
+
+describe('separatorColors (the Stack\'s date separators)', () => {
+  it('is the paper-ink the separators always used in the light theme', () => {
+    expect(separatorColors('light')).toEqual({ ink: '#2C2C2A', paper: '#F5F2EB', accent: '#B93E2E', muted: '#6B6B69' })
+    expect(SEPARATOR_COLORS.light).toEqual(separatorColors('light'))
+  })
+
+  it('is warm ink on the dark surface in the dark theme, the dark set\'s own colours', () => {
+    expect(separatorColors('dark')).toEqual({ ink: '#ECE8DF', paper: '#262420', accent: '#E0705F', muted: '#A8A399' })
+    expect(block('.regal[data-regal-theme="dark"]')).toContain('--_regal-ink: var(--regal-ink, #ECE8DF);')
+    expect(block('.regal[data-regal-theme="dark"]')).toContain('--_regal-ink-muted: var(--regal-ink-muted, #A8A399);')
+    expect(block('.regal[data-regal-theme="dark"]')).toContain('--_regal-accent: var(--regal-accent, #E0705F);')
   })
 })
 
