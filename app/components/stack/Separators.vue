@@ -21,6 +21,7 @@ import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js'
 import type { StackSeparator } from '#layers/regal/app/utils/stack/layout'
 import type { SeparatorStyle } from '#layers/regal/app/utils/stack/separators'
 import { labelEm, MONO_ADVANCE, MONO_CAP, separatorRoom } from '#layers/regal/app/utils/stack/separators'
+import { separatorColors } from '#layers/regal/app/utils/theme/tokens'
 
 const props = defineProps<{
   separators: StackSeparator[]
@@ -29,10 +30,18 @@ const props = defineProps<{
   stackHeight: number
 }>()
 
-const INK = '#2C2C2A'
-const ACCENT = '#B93E2E'
-const PAPER = '#F5F2EB'
-const MUTED = '#6B6B69'
+/**
+ * The host's colours, resolved before every build (`sync`) and never read from CSS:
+ * canvas textures and three.js materials cannot see custom properties.
+ * `separatorColors` hands back the host's resolved tokens, or today's paper-ink
+ * with no provider above the Stack (Regal's own page).
+ */
+let INK = '#2C2C2A'
+let ACCENT = '#B93E2E'
+let PAPER = '#F5F2EB'
+let MUTED = '#6B6B69'
+/** The host's resolved `--_regal-*` values (useRegalUi): empty without a provider. */
+const { tokens } = useRegalUi()
 const FONT = '"IBM Plex Mono", ui-monospace, monospace'
 /** The pile's footprint: Books lie with their height along x, their depth along z. */
 const PILE_WIDTH = 0.27
@@ -457,6 +466,12 @@ const sizeBucket = (room: number) => Math.round(Math.min(room, 0.05) * 1000)
 
 function sync() {
   if (import.meta.server || !canvasFontReady.value) return
+  // Before anything below reads them: the host's colours for this build.
+  const palette = separatorColors(tokens.value)
+  INK = palette.ink
+  ACCENT = palette.accent
+  PAPER = palette.paper
+  MUTED = palette.muted
   const rooms = separatorRoom(props.separators, props.stackHeight)
   const byId = new Map(shown.value.map(item => [item.id, item]))
   const next: Shown[] = []
@@ -464,7 +479,7 @@ function sync() {
   for (const separator of props.separators) {
     const room = rooms.get(separator.key) ?? 0
     const sized = props.look !== 'slab' && props.look !== 'volume'
-    const id = [props.look, separator.key, separator.label, separator.count, separator.thickness, sized ? sizeBucket(room) : '', fontReady.value].join('|')
+    const id = [INK, PAPER, ACCENT, MUTED, props.look, separator.key, separator.label, separator.count, separator.thickness, sized ? sizeBucket(room) : '', fontReady.value].join('|')
     const current = byId.get(id)
     used.add(id)
     if (current) {
@@ -485,7 +500,7 @@ function sync() {
   shown.value = next
 }
 
-watch([() => props.separators, () => props.look, () => props.stackHeight, fontReady, canvasFontReady], sync, { immediate: true })
+watch([() => props.separators, () => props.look, () => props.stackHeight, fontReady, canvasFontReady, tokens], sync, { immediate: true })
 
 function setOpacity(item: Shown, opacity: number) {
   const opaque = opacity >= 0.995
