@@ -48,6 +48,7 @@ import { CLICK_SLOP, isClick, movePress, startPress } from '#layers/regal/app/ut
 import type { Press } from '#layers/regal/app/utils/books/press'
 import { bookAt, toNdc } from '#layers/regal/app/utils/books/hit'
 import { clickAt, flip, SHELVED } from '#layers/regal/app/utils/books/pick'
+import { FLICK_REST_MS, isFlick, smoothSpeed } from '#layers/regal/app/utils/books/flick'
 import { reschedule, setBands } from '#layers/regal/app/utils/covers/loadQueue'
 import type { Priority } from '#layers/regal/app/utils/covers/loadQueue'
 import { LOAD_BANDS, loadRank } from '#layers/regal/app/utils/covers/loadWindow'
@@ -807,8 +808,6 @@ let lastX = 0
 let lastY = 0
 let dragSpeed = 0
 let lastMoveAt = 0
-/** Px per ms a sideways release must reach to count as a flick. */
-const FLICK_SPEED = 0.9
 
 function canvas() {
   return renderer.domElement as HTMLCanvasElement | undefined
@@ -858,7 +857,7 @@ function onMove(event: PointerEvent) {
   const dx = event.clientX - lastX
   const dy = event.clientY - lastY
   const dt = Math.max(1, event.timeStamp - lastMoveAt)
-  dragSpeed = dragSpeed * 0.5 + (dx / dt) * 0.5
+  dragSpeed = smoothSpeed(dragSpeed, dx, dt)
   lastMoveAt = event.timeStamp
   lastX = event.clientX
   lastY = event.clientY
@@ -868,8 +867,8 @@ function onMove(event: PointerEvent) {
 }
 
 function onUp(event: PointerEvent) {
-  const resting = event.timeStamp - lastMoveAt >= 80
-  const flicked = dragging && Math.abs(dragSpeed) > FLICK_SPEED && !resting
+  const resting = event.timeStamp - lastMoveAt >= FLICK_REST_MS
+  const flicked = isFlick({ dragging, speed: dragSpeed, idleMs: event.timeStamp - lastMoveAt })
   // Held still before letting go: no glide.
   if (dragging && resting && pickedId.value) stopGlide(motionFor(pickedId.value).spin)
   dragging = false
