@@ -29,8 +29,8 @@ describe('isFlick (the sideways flick-to-flip, the row and the Stage share it)',
   })
 
   it('the threshold lives in the one util: neither scene keeps its own', () => {
-    expect(row).toContain("from '#layers/regal/app/utils/books/flick'")
-    expect(meshes).toContain("from '#layers/regal/app/utils/books/flick'")
+    expect(row).toContain(`from '#layers/regal/app/utils/books/flick'`)
+    expect(meshes).toContain(`from '#layers/regal/app/utils/books/flick'`)
     expect(row).not.toContain('FLICK_SPEED =')
     expect(meshes).not.toContain('FLICK_SPEED =')
     expect(meshes).not.toContain('>= 80')
