@@ -124,7 +124,7 @@ describe('an in-memory library', () => {
 })
 
 // A canvas that records what is drawn on it (node has none).
-type Call = { op: string, args: unknown[], fillStyle: string }
+type Call = { op: string, args: unknown[], fillStyle: string, font: string, filter: string }
 let calls: Call[] = []
 
 function fakeCanvas() {
@@ -139,12 +139,12 @@ function fakeCanvas() {
     globalAlpha: 1,
     measureText: (text: string) => ({ width: text.length * Number.parseFloat(/(\d+(\.\d+)?)px/.exec(String(context.font))?.[1] ?? '10') * 0.5 }),
     createLinearGradient: (...args: unknown[]) => {
-      calls.push({ op: 'createLinearGradient', args, fillStyle: String(context.fillStyle) })
+      calls.push({ op: 'createLinearGradient', args, fillStyle: String(context.fillStyle), font: String(context.font), filter: String(context.filter) })
       return { addColorStop: () => {} }
     },
   }
   for (const op of ['fillRect', 'fillText', 'drawImage', 'save', 'restore', 'translate', 'rotate']) {
-    context[op] = (...args: unknown[]) => calls.push({ op, args, fillStyle: String(context.fillStyle) })
+    context[op] = (...args: unknown[]) => calls.push({ op, args, fillStyle: String(context.fillStyle), font: String(context.font), filter: String(context.filter) })
   }
   return { width: 0, height: 0, getContext: () => context }
 }
@@ -213,5 +213,117 @@ describe('flat faces, drawn', () => {
   it('leaves a Book that is not flat as before: a sheen on the Spine', () => {
     drawSpine(input(navy, { flat: false }))
     expect(calls.find(call => call.op === 'createLinearGradient')).toBeDefined()
+  })
+  const printedBack = (extra: Partial<FaceInput> = {}) => drawBack(input(navy, { depth: 2, height: 3, publisher: 'Ace', ...extra }))
+  const fontOf = (call: Call) => Number.parseFloat(/(\d+(\.\d+)?)px/.exec(call.font)![1]!)
+
+  it('keeps the back at 341×512 by default: no resolution and resolution 1 draw the same', () => {
+    calls = []
+    const canvas = printedBack()
+    expect([canvas.width, canvas.height]).toEqual([341, 512])
+    const without = calls
+    calls = []
+    const explicit = printedBack({ resolution: 1 })
+    expect([explicit.width, explicit.height]).toEqual([341, 512])
+    expect(calls).toEqual(without)
+  })
+
+  it('draws the flat back at 2× for a high-DPR canvas: dimensions, margins, type and barcode scale', () => {
+    calls = []
+    const one = printedBack()
+    const base = calls
+    calls = []
+    const two = printedBack({ resolution: 2 })
+    expect([two.width, two.height]).toEqual([683, 1024])
+    expect(two.width / one.width).toBeCloseTo(2, 2)
+    expect(two.height / one.height).toBe(2)
+
+    const baseText = base.find(call => call.op === 'fillText')!
+    const twoText = calls.find(call => call.op === 'fillText')!
+    // Text margin (the left x) and the title's type size follow the canvas.
+    expect(Number(twoText.args[2]) / Number(baseText.args[2])).toBeCloseTo(2, 2)
+    expect(fontOf(twoText) / fontOf(baseText)).toBeCloseTo(2, 2)
+
+    // The barcode panel, its bars and their height scale too.
+    const panelOf = (list: Call[]) => list.find(call => call.op === 'fillRect' && call.fillStyle === '#fbfaf6')!
+    const basePanel = panelOf(base)
+    const twoPanel = panelOf(calls)
+    expect(Number(twoPanel.args[2]) / Number(basePanel.args[2])).toBeCloseTo(2, 2)
+    expect(Number(twoPanel.args[3]) / Number(basePanel.args[3])).toBeCloseTo(2, 2)
+    expect(Number(twoPanel.args[1]) / Number(basePanel.args[1])).toBeCloseTo(2, 1)
+    const barOf = (list: Call[]) => list.find(call => call.op === 'fillRect' && call.fillStyle === '#111')!
+    expect(Number(barOf(calls).args[2]) / Number(barOf(base).args[2])).toBeCloseTo(2, 2)
+  })
+
+  it('clamps resolution to 0.5–3 and falls back to 1 for invalid or zero values', () => {
+    for (const resolution of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const canvas = printedBack({ resolution })
+      expect([canvas.width, canvas.height]).toEqual([341, 512])
+    }
+    const low = printedBack({ resolution: 0.1 })
+    expect([low.width, low.height]).toEqual([171, 256])
+    const high = printedBack({ resolution: 10 })
+    expect([high.width, high.height]).toEqual([1024, 1536])
+  })
+
+  it('keeps the barcode panel layout stable across fractional DPRs, with genre, quotes and blurb', () => {
+    const decorated: Partial<FaceInput> = {
+      genre: 'Science Fiction',
+      quotes: [{ text: 'A cold, brilliant novel.', source: 'The Times' }],
+    }
+    const panelOf = (list: Call[]) => list.find(call => call.op === 'fillRect' && call.fillStyle === '#fbfaf6')!
+    calls = []
+    const one = printedBack(decorated)
+    const base = calls
+    const basePanel = panelOf(base)
+    const baseWidth = Number(basePanel.args[2])
+    const baseHeightPanel = Number(basePanel.args[3])
+    const addon = (list: Call[]) => list.some(call => call.op === 'fillText' && call.args[0] === '90000')
+    const printed = base.filter(call => call.op === 'fillText').map(call => call.args[0]).join(' ')
+    expect(printed).toContain('S C I E N C E   F I C T I O N')
+    expect(printed).toContain('A cold, brilliant novel.')
+    expect(printed).toContain('blurb')
+    expect(addon(base)).toBe(true)
+
+    for (const resolution of [0.5, 1.25, 1.5, 1.75, 2, 3]) {
+      calls = []
+      const canvas = printedBack({ ...decorated, resolution })
+      const list = calls
+      const panel = panelOf(list)
+      const width = Number(panel.args[2])
+      const height = Number(panel.args[3])
+      // The panel's share of the back and the space left for the blurb stay the same.
+      expect(width / canvas.width).toBeCloseTo(baseWidth / one.width, 2)
+      expect(height / canvas.height).toBeCloseTo(baseHeightPanel / one.height, 3)
+      expect(addon(list)).toBe(true)
+    }
+
+    calls = []
+    const oneHalf = printedBack({ ...decorated, resolution: 1.5 })
+    const list = calls
+    expect([oneHalf.width, oneHalf.height]).toEqual([512, 768])
+    const panel = panelOf(list)
+    expect(Number(panel.args[2]) / baseWidth).toBeCloseTo(1.5, 3)
+    expect(Number(panel.args[3]) / baseHeightPanel).toBeCloseTo(1.5, 3)
+    expect(Number(panel.args[0]) / Number(basePanel.args[0])).toBeCloseTo(1.5, 3)
+    expect(Number(panel.args[1]) / Number(basePanel.args[1])).toBeCloseTo(1.5, 3)
+    const barOf = (calls: Call[]) => calls.find(call => call.op === 'fillRect' && call.fillStyle === '#111')!
+    expect(Number(barOf(list).args[2]) / Number(barOf(base).args[2])).toBeCloseTo(1.5, 3)
+  })
+
+  it('scales the genre rule and the cover blur from their 1× values', () => {
+    const cover = { width: 10, height: 10 } as unknown as FaceInput['cover']
+    const drawn = (resolution?: number) => {
+      calls = []
+      drawBack(input(navy, { flat: false, cover, genre: 'Science Fiction', resolution }))
+      return calls
+    }
+    const one = drawn(1)
+    const two = drawn(2)
+    const ruleOf = (list: Call[]) => list.find(call => call.op === 'fillRect' && call.fillStyle.endsWith(', 0.35)'))!
+    expect(Number(ruleOf(one).args[3])).toBeCloseTo(1, 3)
+    expect(Number(ruleOf(two).args[3])).toBeCloseTo(2, 3)
+    expect(one.find(call => call.op === 'drawImage')!.filter).toBe('blur(10px)')
+    expect(two.find(call => call.op === 'drawImage')!.filter).toBe('blur(20px)')
   })
 })

@@ -62,7 +62,12 @@ export interface FaceInput {
   backIsPhoto?: boolean
   /** The Spine art is a photo of the real Book: draw it as is, it carries its own text. */
   spineIsPhoto?: boolean
-  /** drawSpine at this share of its full size (a row's card needs fewer pixels; default 1). */
+  /**
+   * Pixel-ratio scale for the drawn back (a small high-DPR canvas needs more
+   * pixels): default 1, clamped 0.5–3, invalid or zero values fall back to 1.
+   * The Spine multiplies its own 0.375–1 LOD steps by this value, unclamped.
+   * Art keeps its own 2× on top.
+   */
   resolution?: number
   /**
    * Flat faces (the Book's one colour, library file `assets.color`): without
@@ -473,7 +478,7 @@ function paintBackGround(context: CanvasRenderingContext2D, input: FaceInput, wi
     textHalo(context, text, 5 * k)
   }
   else if (input.cover) {
-    context.filter = 'blur(10px)'
+    context.filter = `blur(${10 * k}px)`
     context.globalAlpha = 0.35
     context.drawImage(input.cover, 0, 0, width, height)
     context.filter = 'none'
@@ -495,19 +500,24 @@ interface BarcodePanel {
   digits: string
 }
 
-/** Geometry of the white barcode panel, or null without a (valid) ISBN. */
-function barcodePanel(input: FaceInput, width: number, height: number, margin: number, k: number): BarcodePanel | null {
+/**
+ * Geometry of the white barcode panel, or null without a (valid) ISBN.
+ * Laid out once in 1× logical coordinates (module width, panel size, add-on),
+ * then scaled by `k` for drawing, so fractional DPRs cannot change the panel's
+ * share of the back or the space left for the blurb.
+ */
+function barcodePanel(input: FaceInput, logicalWidth: number, logicalHeight: number, logicalMargin: number, k: number): BarcodePanel | null {
   const modules = ean13Modules(input.book.isbn13)
   const isbn = formatIsbn13(input.book.isbn13)
   const digits = barcodeDigits(input.book.isbn13)
   if (!modules || !isbn || !digits) return null
-  const inner = width - margin * 2
+  const inner = logicalWidth - logicalMargin * 2
   const addon = ean5Modules('90000')
   // Panel units: quiet zone, 95 bars, gap, the 48-module add-on, quiet zone.
   const full = 6 + 95 + 8 + 48 + 6
   const plain = 6 + 95 + 6
   // Half the back's width, as a printed barcode takes.
-  let module = Math.max(1, Math.floor(width * 0.58 / full))
+  let module = Math.max(1, Math.floor(logicalWidth * 0.58 / full))
   let withAddon = addon !== null
   let panelWidth = module * (withAddon ? full : plain)
   if (panelWidth > inner) {
@@ -518,17 +528,17 @@ function barcodePanel(input: FaceInput, width: number, height: number, margin: n
     module = Math.max(1, Math.floor(inner / plain))
     panelWidth = module * plain
   }
-  const textSize = Math.max(5.5 * k, module * 3.2)
-  const barsHeight = Math.min(Math.max(14 * k, height * 0.075), panelWidth * 0.32)
+  const textSize = Math.max(5.5, module * 3.2)
+  const barsHeight = Math.min(Math.max(14, logicalHeight * 0.075), panelWidth * 0.32)
   const panelHeight = textSize * 1.5 + barsHeight + textSize * 1.6 + module * 4
   return {
-    x: Math.max(margin, width - margin - panelWidth),
-    y: height - margin * 0.8 - panelHeight,
-    width: panelWidth,
-    height: panelHeight,
-    module,
-    barsHeight,
-    textSize,
+    x: Math.max(logicalMargin, logicalWidth - logicalMargin - panelWidth) * k,
+    y: (logicalHeight - logicalMargin * 0.8 - panelHeight) * k,
+    width: panelWidth * k,
+    height: panelHeight * k,
+    module: module * k,
+    barsHeight: barsHeight * k,
+    textSize: textSize * k,
     modules,
     addon: withAddon ? addon : null,
     isbn,
@@ -585,7 +595,10 @@ function drawClassicBack(context: CanvasRenderingContext2D, input: FaceInput, wi
   const { book } = input
   const margin = width * 0.085
   const inner = width - margin * 2
-  const panel = barcodePanel(input, width, height, margin, k)
+  // Lay the barcode out at 1× logical size so its share of the back is DPR-independent.
+  const baseHeight = SPINE_HEIGHT_PX
+  const baseWidth = Math.round(baseHeight * input.depth / input.height)
+  const panel = barcodePanel(input, baseWidth, baseHeight, baseWidth * 0.085, k)
   // Without a barcode the text simply runs further down: the back stays balanced.
   const panelTop = panel ? panel.y : height - margin * 1.2
   // The imprint sits on its own line above the barcode, as printed backs do.
@@ -601,7 +614,8 @@ function drawClassicBack(context: CanvasRenderingContext2D, input: FaceInput, wi
     context.fillStyle = rgba(color, 0.85)
     drawTracked(context, input.genre.toUpperCase(), margin, top, size * 0.24)
     context.fillStyle = rgba(color, 0.35)
-    context.fillRect(margin, top + size * 1.9, inner, Math.max(1, 0.9 * k))
+    // 1 px rule at 1×, scaled from that value like every other size.
+    context.fillRect(margin, top + size * 1.9, inner, k)
     top += size * 3.2
   }
 
@@ -687,15 +701,21 @@ function drawClassicBack(context: CanvasRenderingContext2D, input: FaceInput, wi
   if (panel) drawBarcodePanel(context, panel)
 }
 
+/** Pixel-ratio scale for drawBack: 0.5–3, default 1 for missing/invalid values. */
+function faceResolution(resolution: number | undefined): number {
+  if (resolution === undefined || !Number.isFinite(resolution) || resolution <= 0) return 1
+  return Math.min(3, Math.max(0.5, resolution))
+}
 /**
  * The back cover: the asset artwork or a Cover-coloured ground, our typography
  * on top, and a real EAN-13 barcode from the ISBN. A photographed back is left
  * exactly as it is — it already carries the publisher's printing.
  */
+
 export function drawBack(input: FaceInput): HTMLCanvasElement {
   const art = input.backArt
-  // Artwork gets twice the resolution; `k` scales every size below.
-  const k = art ? 2 : 1
+  // Artwork gets twice the resolution; `resolution` scales a drawn back further; `k` scales every size below.
+  const k = (art ? 2 : 1) * faceResolution(input.resolution)
   const height = Math.round(SPINE_HEIGHT_PX * k)
   const width = Math.round(height * input.depth / input.height)
   const { element, context } = canvas(width, height)
