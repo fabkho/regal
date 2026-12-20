@@ -124,7 +124,7 @@ describe('an in-memory library', () => {
 })
 
 // A canvas that records what is drawn on it (node has none).
-type Call = { op: string, args: unknown[], fillStyle: string }
+type Call = { op: string, args: unknown[], fillStyle: string, font: string }
 let calls: Call[] = []
 
 function fakeCanvas() {
@@ -139,12 +139,12 @@ function fakeCanvas() {
     globalAlpha: 1,
     measureText: (text: string) => ({ width: text.length * Number.parseFloat(/(\d+(\.\d+)?)px/.exec(String(context.font))?.[1] ?? '10') * 0.5 }),
     createLinearGradient: (...args: unknown[]) => {
-      calls.push({ op: 'createLinearGradient', args, fillStyle: String(context.fillStyle) })
+      calls.push({ op: 'createLinearGradient', args, fillStyle: String(context.fillStyle), font: String(context.font) })
       return { addColorStop: () => {} }
     },
   }
   for (const op of ['fillRect', 'fillText', 'drawImage', 'save', 'restore', 'translate', 'rotate']) {
-    context[op] = (...args: unknown[]) => calls.push({ op, args, fillStyle: String(context.fillStyle) })
+    context[op] = (...args: unknown[]) => calls.push({ op, args, fillStyle: String(context.fillStyle), font: String(context.font) })
   }
   return { width: 0, height: 0, getContext: () => context }
 }
@@ -213,5 +213,56 @@ describe('flat faces, drawn', () => {
   it('leaves a Book that is not flat as before: a sheen on the Spine', () => {
     drawSpine(input(navy, { flat: false }))
     expect(calls.find(call => call.op === 'createLinearGradient')).toBeDefined()
+  })
+  const printedBack = (extra: Partial<FaceInput> = {}) => drawBack(input(navy, { depth: 2, height: 3, publisher: 'Ace', ...extra }))
+  const fontOf = (call: Call) => Number.parseFloat(/(\d+(\.\d+)?)px/.exec(call.font)![1]!)
+
+  it('keeps the back at 341×512 by default: no resolution and resolution 1 draw the same', () => {
+    calls = []
+    const canvas = printedBack()
+    expect([canvas.width, canvas.height]).toEqual([341, 512])
+    const without = calls
+    calls = []
+    const explicit = printedBack({ resolution: 1 })
+    expect([explicit.width, explicit.height]).toEqual([341, 512])
+    expect(calls).toEqual(without)
+  })
+
+  it('draws the flat back at 2× for a high-DPR canvas: dimensions, margins, type and barcode scale', () => {
+    calls = []
+    const one = printedBack()
+    const base = calls
+    calls = []
+    const two = printedBack({ resolution: 2 })
+    expect([two.width, two.height]).toEqual([683, 1024])
+    expect(two.width / one.width).toBeCloseTo(2, 2)
+    expect(two.height / one.height).toBe(2)
+
+    const baseText = base.find(call => call.op === 'fillText')!
+    const twoText = calls.find(call => call.op === 'fillText')!
+    // Text margin (the left x) and the title's type size follow the canvas.
+    expect(Number(twoText.args[2]) / Number(baseText.args[2])).toBeCloseTo(2, 2)
+    expect(fontOf(twoText) / fontOf(baseText)).toBeCloseTo(2, 2)
+
+    // The barcode panel, its bars and their height scale too.
+    const panelOf = (list: Call[]) => list.find(call => call.op === 'fillRect' && call.fillStyle === '#fbfaf6')!
+    const basePanel = panelOf(base)
+    const twoPanel = panelOf(calls)
+    expect(Number(twoPanel.args[2]) / Number(basePanel.args[2])).toBeCloseTo(2, 2)
+    expect(Number(twoPanel.args[3]) / Number(basePanel.args[3])).toBeCloseTo(2, 2)
+    expect(Number(twoPanel.args[1]) / Number(basePanel.args[1])).toBeCloseTo(2, 1)
+    const barOf = (list: Call[]) => list.find(call => call.op === 'fillRect' && call.fillStyle === '#111')!
+    expect(Number(barOf(calls).args[2]) / Number(barOf(base).args[2])).toBeCloseTo(2, 2)
+  })
+
+  it('clamps resolution to 0.5–3 and falls back to 1 for invalid or zero values', () => {
+    for (const resolution of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const canvas = printedBack({ resolution })
+      expect([canvas.width, canvas.height]).toEqual([341, 512])
+    }
+    const low = printedBack({ resolution: 0.1 })
+    expect([low.width, low.height]).toEqual([171, 256])
+    const high = printedBack({ resolution: 10 })
+    expect([high.width, high.height]).toEqual([1024, 1536])
   })
 })

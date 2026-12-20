@@ -62,7 +62,10 @@ export interface FaceInput {
   backIsPhoto?: boolean
   /** The Spine art is a photo of the real Book: draw it as is, it carries its own text. */
   spineIsPhoto?: boolean
-  /** drawSpine at this share of its full size (a row's card needs fewer pixels; default 1). */
+  /**
+   * Pixel-ratio scale for the drawn Spine and back (a small high-DPR canvas
+   * needs more pixels; default 1, clamped 0.5–3). Art keeps its own 2× on top.
+   */
   resolution?: number
   /**
    * Flat faces (the Book's one colour, library file `assets.color`): without
@@ -687,15 +690,21 @@ function drawClassicBack(context: CanvasRenderingContext2D, input: FaceInput, wi
   if (panel) drawBarcodePanel(context, panel)
 }
 
+/** Pixel-ratio scale for a drawn face: 0.5–3, default 1 for missing/invalid values. */
+function faceResolution(resolution: number | undefined): number {
+  if (resolution === undefined || !Number.isFinite(resolution) || resolution <= 0) return 1
+  return Math.min(3, Math.max(0.5, resolution))
+}
 /**
  * The back cover: the asset artwork or a Cover-coloured ground, our typography
  * on top, and a real EAN-13 barcode from the ISBN. A photographed back is left
  * exactly as it is — it already carries the publisher's printing.
  */
+
 export function drawBack(input: FaceInput): HTMLCanvasElement {
   const art = input.backArt
-  // Artwork gets twice the resolution; `k` scales every size below.
-  const k = art ? 2 : 1
+  // Artwork gets twice the resolution; `resolution` scales a drawn back further; `k` scales every size below.
+  const k = (art ? 2 : 1) * faceResolution(input.resolution)
   const height = Math.round(SPINE_HEIGHT_PX * k)
   const width = Math.round(height * input.depth / input.height)
   const { element, context } = canvas(width, height)
