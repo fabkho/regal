@@ -16,6 +16,7 @@ import type { RegalLibraryFile } from '#layers/regal/shared/types/libraryFile'
 import type { Face } from '#layers/regal/app/utils/books/pick'
 import type { RegalTheme } from '#layers/regal/app/utils/theme/tokens'
 import type { RowIntroMode } from '#layers/regal/app/utils/row/intro'
+import type { RowSelectionDelegate, RowSelectionOrigin, RowSelectionTrigger, RowUnavailableReason } from '#layers/regal/app/utils/row/selection'
 import { rowBooks } from '#layers/regal/app/utils/row/layout'
 
 const props = withDefaults(defineProps<{
@@ -65,7 +66,13 @@ const props = withDefaults(defineProps<{
    * Library on the device (an app's member shelves). Images: absolute URLs.
    */
   library?: RegalLibraryFile | null
-}>(), { inspect: 'card', limit: null, year: null, label: '', theme: undefined, unstyled: false, backButton: true, rotate: 'free', accessibleList: true, intro: 'visible', library: null })
+  /**
+   * Optional host selection delegate: called synchronously before Regal's own
+   * inspect/breakout/history/focus; returning true leaves the row untouched.
+   * Without it the row behaves exactly as before.
+   */
+  selection?: RowSelectionDelegate | null
+}>(), { inspect: 'card', limit: null, year: null, label: '', theme: undefined, unstyled: false, backButton: true, rotate: 'free', accessibleList: true, intro: 'visible', library: null, selection: null })
 
 defineSlots<{
   /** The focus label's content (title and stars under the Book in focus). */
@@ -82,6 +89,8 @@ defineSlots<{
   'detail-actions'?: (scope: { book: Book, close: () => void, flip: () => void, face: Face }) => unknown
   /** Instead of Regal's Back button while a Book is out (top left of the card, or of the screen broken out). */
   'back'?: (scope: { book: Book, close: () => void, broken: boolean }) => unknown
+  /** Shown when the 3D can't render (no WebGL, context lost, a renderer error): a labelled 2D surface from the same Books. */
+  'fallback'?: (scope: { books: Book[], reason: RowUnavailableReason }) => unknown
 }>()
 
 useRegalLibrary(undefined, { library: () => props.library })
@@ -90,12 +99,22 @@ const shown = computed(() => rowBooks(books.value, { limit: props.limit, year: p
 const ariaLabel = computed(() => props.label || (props.year ? `Books read in ${props.year}` : 'Books read'))
 
 const root = ref<HTMLElement | null>(null)
+const card = ref<{ requestSelect: (book: Book, trigger: RowSelectionTrigger, origin: RowSelectionOrigin) => boolean } | null>(null)
 const { rootAttrs } = provideRegalUi({
   theme: () => props.theme,
   unstyled: () => props.unstyled,
   root,
   slots: useSlots(),
 })
+
+/** Host-driven activation (its own list/keyboard buttons): same gate, default row path when unhandled. */
+function requestSelect(id: string, trigger: RowSelectionTrigger = 'host', origin: RowSelectionOrigin = 'host'): boolean {
+  const book = shown.value.find(candidate => candidate.id === id)
+  if (!book) return false
+  return card.value?.requestSelect(book, trigger, origin) ?? false
+}
+
+defineExpose({ requestSelect })
 </script>
 
 <template>
@@ -112,6 +131,7 @@ const { rootAttrs } = provideRegalUi({
     />
     <RowCard
       v-else-if="shown.length"
+      ref="card"
       class="regal-books-row__card"
       :books="shown"
       :inspect="props.inspect"
@@ -121,7 +141,18 @@ const { rootAttrs } = provideRegalUi({
       :rotate="props.rotate"
       :accessible-list="props.accessibleList"
       :intro="props.intro"
-    />
+      :selection="props.selection"
+    >
+      <template
+        v-if="$slots.fallback"
+        #fallback="scope"
+      >
+        <slot
+          name="fallback"
+          v-bind="scope"
+        />
+      </template>
+    </RowCard>
     <p
       v-else-if="source"
       class="regal-books-row__status"

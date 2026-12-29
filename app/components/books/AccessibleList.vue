@@ -20,8 +20,8 @@ const props = withDefaults(defineProps<{
 }>(), { label: 'Book list' })
 
 const emit = defineEmits<{
-  /** A button was pressed: take this Book out. */
-  pick: [book: Book]
+  /** A button was pressed: take this Book out (the original click for trigger/origin). */
+  pick: [book: Book, event?: MouseEvent]
   /** A button took focus from the keyboard: show this Book. */
   focus: [book: Book]
 }>()
@@ -52,7 +52,7 @@ function onKey(index: number, event: KeyboardEvent) {
 function onClick(book: Book, event: MouseEvent) {
   // Safari doesn't focus a button a click lands on: focus it, so it can have focus back when the Book is put away.
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
-  emit('pick', book)
+  emit('pick', book, event)
 }
 </script>
 

@@ -25,6 +25,7 @@ const props = defineProps<{
 }>()
 
 const { camera, scene, renderer, sizes } = useTres()
+const ctx = props.ctx
 const { onBeforeRender, render } = useLoop()
 const quality = useRenderQuality()
 
@@ -210,7 +211,7 @@ function lightBothLayers() {
 const gate = createFrameGate(renderer)
 render((notify) => {
   const camera3 = camera.value
-  if (!camera3 || !props.ctx.visible.value) return
+  if (!camera3 || !props.ctx.visible.value || props.ctx.webglLost.value) return
   const canvas = renderer.domElement as HTMLCanvasElement
   if (!gate.due(motionKey(scene.value, camera3, canvas.width, canvas.height), () => looksKey(scene.value, camera3))) return
   if (props.ctx.breakout.active) renderBrokenOut(camera3 as PerspectiveCamera)
@@ -226,7 +227,31 @@ render((notify) => {
 watch(props.ctx.visible, (visible) => {
   if (visible) gate.invalidate()
 })
-onBeforeUnmount(() => gate.dispose())
+
+// WebGL context loss: stop drawing, mark the row unavailable (Card shows its
+// fallback), and invalidate a held selection. Three restores its GL state on
+// `webglcontextrestored`; we clear the flag and redraw on the next frame.
+let contextCanvas: HTMLCanvasElement | null = null
+function onContextLost(event: Event) {
+  event.preventDefault()
+  ctx.webglLost.value = true
+  ctx.invalidateSelection?.('context-lost')
+}
+function onContextRestored() {
+  ctx.webglLost.value = false
+  gate.invalidate()
+}
+onMounted(() => {
+  contextCanvas = renderer.domElement as HTMLCanvasElement | undefined ?? null
+  contextCanvas?.addEventListener('webglcontextlost', onContextLost)
+  contextCanvas?.addEventListener('webglcontextrestored', onContextRestored)
+})
+onBeforeUnmount(() => {
+  contextCanvas?.removeEventListener('webglcontextlost', onContextLost)
+  contextCanvas?.removeEventListener('webglcontextrestored', onContextRestored)
+  contextCanvas = null
+  gate.dispose()
+})
 
 watch(keyLight, (light) => {
   if (!light) return

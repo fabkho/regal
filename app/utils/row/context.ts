@@ -2,10 +2,12 @@
 // handed down as a prop. Each row has its own: its own Pick, so a row and
 // RegalBooksStage (or two rows) can share a page.
 import type { Ref } from 'vue'
+import type { Book } from '#layers/regal/shared/types/book'
 import type { PickState } from '#layers/regal/app/utils/books/pick'
 import type { LoadView } from '#layers/regal/app/utils/covers/loadWindow'
 import type { SpinMode } from '#layers/regal/app/utils/books/spin'
 import type { RowIntroMode, RowIntroState } from '#layers/regal/app/utils/row/intro'
+import type { RowSelectionInvalidation, RowSelectionMeasure, RowSelectionOrigin, RowSelectionTrigger } from '#layers/regal/app/utils/row/selection'
 
 /**
  * Where the camera is along the row, per frame. A LoadView along x: `focusY`
@@ -79,6 +81,23 @@ export interface RowContext {
    * on (and at once with no intro). RowCard fades them in on it.
    */
   introLabels: Ref<boolean>
+  /** The Book the host holds through a row selection (RowCard): RowBooks hides only this mesh. */
+  held: Ref<string | null>
+  /** RowBooks' mesh bridge for measuring/holding/releasing (null before mount/after unmount). */
+  meshSelection: RowMeshSelection | null
+  /** RowCard's active-hold invalidation hook, so RowBooks/RowScene can cancel a held selection. */
+  invalidateSelection: ((reason: RowSelectionInvalidation) => void) | null
+  /** RowCard's pre-inspect selection gate, called by RowBooks' canvas click before its default pick. */
+  selectionRequest: ((book: Book, trigger: RowSelectionTrigger, origin: RowSelectionOrigin, event?: Event) => boolean) | null
+  /** RowScene's WebGL context-lost flag: measure is null while lost, Card shows its fallback. */
+  webglLost: Ref<boolean>
+}
+
+/** The mesh-side half of the row selection hold (RowBooks implements it; RowCard drives it). */
+export interface RowMeshSelection {
+  measure: (bookId: string) => RowSelectionMeasure | null
+  hold: (bookId: string) => boolean
+  release: (bookId: string) => void
 }
 
 export function createRowView(): RowView {
