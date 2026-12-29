@@ -41,6 +41,7 @@ import { SHELVED } from '#layers/regal/app/utils/books/pick'
 import type { PickState } from '#layers/regal/app/utils/books/pick'
 import { createRowView } from '#layers/regal/app/utils/row/context'
 import type { RowContext } from '#layers/regal/app/utils/row/context'
+import type { RowSelection, RowSelectionDelegate, RowSelectionInvalidation, RowSelectionOrigin, RowSelectionTrigger, RowUnavailableReason } from '#layers/regal/app/utils/row/selection'
 import { introVisible } from '#layers/regal/app/utils/row/intro'
 import type { RowIntroMode, RowIntroState } from '#layers/regal/app/utils/row/intro'
 import { layoutRow, ROW_CAMERA, ROW_LABEL_Y, rowFocusLabelTop, rowLabelPlan, rowLabelReach, rowLabelSlots, rowLabelTexts, rowProject, rowRest, rowScroll } from '#layers/regal/app/utils/row/layout'
@@ -66,7 +67,9 @@ const props = withDefaults(defineProps<{
   accessibleList?: boolean
   /** When the intro plays: on first visibility (default), on mount, or never (utils/row/intro.ts). */
   intro?: RowIntroMode
-}>(), { inspect: 'card', start: 'newest', label: 'Books read', backButton: true, rotate: 'free', accessibleList: true, intro: 'visible' })
+  /** Optional host selection delegate: intercept Book activation before Regal's own pick. */
+  selection?: RowSelectionDelegate | null
+}>(), { inspect: 'card', start: 'newest', label: 'Books read', backButton: true, rotate: 'free', accessibleList: true, intro: 'visible', selection: null })
 
 const oldestFirst = computed(() => [...props.books].reverse())
 const layout = computed(() => layoutRow(oldestFirst.value))
@@ -79,6 +82,8 @@ const caption = ref<HTMLElement | null>(null)
 const { width, height } = useElementSize(root)
 
 const pick = ref<PickState>({ ...SHELVED })
+const held = ref<string | null>(null)
+const webglLost = ref(false)
 const ctx: RowContext = {
   pick,
   hovered: ref(null),
@@ -98,6 +103,11 @@ const ctx: RowContext = {
   intro: ref<RowIntroState>('waiting'),
   introProgress: { value: 0 },
   introLabels: ref(false),
+  held,
+  meshSelection: null,
+  invalidateSelection: null,
+  selectionRequest: null,
+  webglLost,
 }
 const pickedId = computed(() => pick.value.bookId)
 const pickedBook = computed(() => (pickedId.value ? booksById.value.get(pickedId.value) ?? null : null))
@@ -143,6 +153,7 @@ let started = false
 /** The reader has scrolled the row (touch, wheel, a mouse drag, keys, ‹ ›): it stays where they put it. */
 let readerScrolled = false
 function noteReader() {
+  if (ctx.held.value) return
   readerScrolled = true
   // The wheel, keys, the scroll bar or a finger take over from a glide.
   stopGlide()
@@ -174,6 +185,13 @@ let mouseTravel = 0
 let lastScrollAt = -Infinity
 
 function onScroll() {
+  if (ctx.held.value) {
+    // A held row stays exactly where it was: undo any native/browser scroll that slipped through.
+    const element = scroller.value
+    if (element && element.scrollLeft !== heldScrollLeft) element.scrollLeft = heldScrollLeft
+    if (ctx.view.cameraX !== heldCameraX) ctx.view.cameraX = heldCameraX
+    return
+  }
   lastScrollAt = performance.now()
   syncCamera()
   scrolling.value = true
@@ -187,6 +205,7 @@ function onScroll() {
 }
 
 function onScrollEnd() {
+  if (ctx.held.value) return
   // Our own fling sets scrollLeft every frame (a scrollend each time): it ends the ticks itself.
   if (!ctx.view.touching && !touchDrag && !flingFrame) touchScrolling.value = false
 }
@@ -256,6 +275,7 @@ function runFling(velocity: number) {
 
 /** Capture phase, before the Books hear the press: a finger on a flinging row only stops it. */
 function onPointerDownCapture(event: PointerEvent) {
+  if (ctx.held.value) return
   ctx.view.caught = false
   if (event.pointerType === 'mouse' || !event.isPrimary || pickedId.value || !scroller.value) return
   // The browser scrolls the row: a finger on its fling only stops it, as on our own.
@@ -270,6 +290,7 @@ function onPointerDownCapture(event: PointerEvent) {
 }
 
 function onTouchDragMove(event: PointerEvent) {
+  if (ctx.held.value) return
   if (!touchDrag || event.pointerId !== touchDrag.id || !scroller.value) return
   const dx = event.clientX - touchDrag.x
   if (touchDrag.axis === 'pending') {
@@ -288,6 +309,7 @@ function onTouchDragMove(event: PointerEvent) {
 }
 
 function onTouchDragEnd(event: PointerEvent) {
+  if (ctx.held.value) return
   if (!touchDrag || event.pointerId !== touchDrag.id) return
   const ended = touchDrag
   touchDrag = null
@@ -301,6 +323,7 @@ function onTouchDragEnd(event: PointerEvent) {
 }
 
 function onPointerDown(event: PointerEvent) {
+  if (ctx.held.value) return
   if (event.pointerType !== 'mouse' || event.button !== 0 || pickedId.value || !scroller.value) return
   noteReader()
   stopGlide()
@@ -308,6 +331,7 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onPointerMove(event: PointerEvent) {
+  if (ctx.held.value) return
   if (event.pointerType !== 'mouse') return onTouchDragMove(event)
   if (!drag || !scroller.value) return
   if (!(event.buttons & 1)) {
@@ -322,6 +346,7 @@ function onPointerMove(event: PointerEvent) {
 }
 
 function onPointerUp(event: PointerEvent) {
+  if (ctx.held.value) return
   if (event.pointerType !== 'mouse') return onTouchDragEnd(event)
   if (!drag) return
   let speed = -drag.speed * 16
@@ -337,12 +362,14 @@ function onPointerUp(event: PointerEvent) {
 }
 
 function onMouseMove(event: PointerEvent) {
+  if (ctx.held.value) return
   if (event.pointerType !== 'mouse' || event.buttons || !ctx.view.scrollLed) return
   mouseTravel += Math.abs(event.movementX) + Math.abs(event.movementY)
   if (mouseTravel > 8) ctx.view.scrollLed = false
 }
 
 function onTouch(event: TouchEvent) {
+  if (ctx.held.value) return
   const touching = event.touches.length > 0
   if (touching) noteReader()
   ctx.view.touching = touching
@@ -357,6 +384,7 @@ function onTouch(event: TouchEvent) {
  * from there (instantly, the 3D has to find it where it stands).
  */
 function centreBook(bookId: string, smooth: boolean) {
+  if (ctx.held.value) return
   const element = scroller.value
   const pose = layout.value.poses.find(candidate => candidate.bookId === bookId)
   if (!element || !pose) return
@@ -370,22 +398,39 @@ function centreBook(bookId: string, smooth: boolean) {
 }
 
 /** The Book list's button: the same as Enter on the Book in focus, for any Book. */
-function pickFromList(book: Book) {
+function pickFromList(book: Book, event?: Event) {
+  if (ctx.held.value) return
+  const trigger: RowSelectionTrigger = event instanceof MouseEvent && event.detail === 0 ? 'keyboard' : 'pointer'
+  if (requestSelection(book, trigger, 'accessible-list', event)) return
   if (!pickedId.value) centreBook(book.id, false)
   pick.value = { bookId: book.id, face: 'front' }
 }
 
 function scrollStep(direction: number) {
+  if (ctx.held.value) return
   noteReader()
   scroller.value?.scrollBy({ left: direction * width.value * 0.7, behavior: reducedMotion.value === 'reduce' ? 'auto' : 'smooth' })
 }
 
 function onKey(event: KeyboardEvent) {
-  noteReader()
-  if (event.key === 'Enter' && !pickedId.value && ctx.focused.value) {
-    event.preventDefault()
-    pick.value = { bookId: ctx.focused.value, face: 'front' }
+  const scrollKeys = event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'PageUp' || event.key === 'PageDown' || event.key === 'Home' || event.key === 'End'
+  if (ctx.held.value) {
+    if (scrollKeys) event.preventDefault()
+    return
   }
+  if (event.key === 'Enter' && !pickedId.value && ctx.focused.value) {
+    const focusedId = ctx.focused.value
+    const book = booksById.value.get(focusedId)
+    if (book && requestSelection(book, 'keyboard', 'scroller', event)) {
+      event.preventDefault()
+      return
+    }
+    noteReader()
+    event.preventDefault()
+    pick.value = { bookId: focusedId, face: 'front' }
+    return
+  }
+  noteReader()
 }
 
 // --- Dates and the focus label -----------------------------------------------------------
@@ -577,8 +622,17 @@ useDialogFocus({
  * or its own drag) or a picked Book; broken out, it has the screen. The
  * scroller as without a picked Book (it doesn't scroll while one is out).
  */
-const touchAction = computed(() => rowTouchAction({ ownDrag: ownTouchDrag.value, picked: !!pickedId.value, broken: broken.value }))
-const scrollerTouchAction = computed(() => rowTouchAction({ ownDrag: ownTouchDrag.value, picked: false, broken: false }))
+const touchAction = computed(() => ctx.held.value ? 'none' : rowTouchAction({ ownDrag: ownTouchDrag.value, picked: !!pickedId.value, broken: broken.value }))
+const scrollerTouchAction = computed(() => ctx.held.value ? 'none' : rowTouchAction({ ownDrag: ownTouchDrag.value, picked: false, broken: false }))
+
+/** Wheel scrolls the row; a held row swallows it without moving. */
+function onWheel(event: WheelEvent) {
+  if (ctx.held.value) {
+    event.preventDefault()
+    return
+  }
+  noteReader()
+}
 
 // Back (the browser's, Android's) puts the Book away: a history entry while it is out.
 let pushed = false
@@ -599,6 +653,7 @@ function onPopState() {
 }
 
 function putAway() {
+  if (ctx.held.value) return
   pick.value = SHELVED
 }
 
@@ -711,8 +766,10 @@ onMounted(() => {
   window.addEventListener('pointerup', onPointerUp)
   window.addEventListener('pointercancel', onPointerUp)
   window.addEventListener('popstate', onPopState)
-  // A host's media query may change the veil's tokens.
-  window.addEventListener('resize', readVeil, { passive: true })
+  // A host's media query may change the veil's tokens; a resize invalidates a held selection.
+  window.addEventListener('resize', onWindowResize, { passive: true })
+  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+  motionQuery.addEventListener('change', onMotionPreference)
   syncCamera()
   readTheme()
 })
@@ -725,7 +782,16 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', onPointerUp)
   window.removeEventListener('pointercancel', onPointerUp)
   window.removeEventListener('popstate', onPopState)
-  window.removeEventListener('resize', readVeil)
+  window.removeEventListener('resize', onWindowResize)
+  motionQuery?.removeEventListener('change', onMotionPreference)
+  motionQuery = null
+  if (ctx.held.value) {
+    if (!heldInvalidated) invalidateHeld('unmount')
+    else releaseHeld()
+  }
+  ctx.invalidateSelection = null
+  ctx.selectionRequest = null
+  releaseHeld()
   clearTimeout(landing)
   gsap.killTweensOf(ctx.zoom)
   if (broken.value) document.documentElement.style.overflow = ''
@@ -741,19 +807,228 @@ const barText = computed(() => {
 })
 /** The reader moves the thumb: the row follows at once. */
 function scrub(value: number) {
+  if (ctx.held.value) return
   const element = scroller.value
   if (!element) return
   noteReader()
   element.scrollLeft = value * maxScroll.value
 }
+
+// --- Host selection (optional): gate, hold, release, invalidation --------------------
+
+interface SelectionHandle {
+  token: object
+  bookId: string
+  listeners: Set<(reason: RowSelectionInvalidation) => void>
+}
+
+let holder: SelectionHandle | null = null
+let heldScrollLeft = 0
+let heldCameraX = 0
+let heldInvalidated = false
+let motionQuery: MediaQueryList | null = null
+
+function makeSelection(book: Book, trigger: RowSelectionTrigger, origin: RowSelectionOrigin, event?: Event): { selection: RowSelection, handle: SelectionHandle } {
+  const handle: SelectionHandle = { token: {}, bookId: book.id, listeners: new Set() }
+  const selection: RowSelection = {
+    id: book.id,
+    book,
+    trigger,
+    origin,
+    event,
+    measure: () => {
+      if (ctx.held.value && ctx.held.value !== book.id) return null
+      return ctx.meshSelection?.measure(book.id) ?? null
+    },
+    hold: () => holdSelection(handle),
+    release: () => releaseSelection(handle),
+    onInvalidate: (listener) => {
+      handle.listeners.add(listener)
+      return () => {
+        handle.listeners.delete(listener)
+      }
+    },
+  }
+  return { selection, handle }
+}
+
+function holdSelection(handle: SelectionHandle): boolean {
+  if (holder?.token === handle.token && ctx.held.value === handle.bookId) return true
+  if (ctx.held.value) releaseHeld()
+  const mesh = ctx.meshSelection
+  if (!mesh || !mesh.hold(handle.bookId)) return false
+  heldScrollLeft = scroller.value?.scrollLeft ?? 0
+  heldCameraX = ctx.view.cameraX
+  heldInvalidated = false
+  holder = handle
+  // Freeze the row: stop inertia, drop any drag, inputs are swallowed while held.
+  stopGlide()
+  stopFling()
+  drag = null
+  touchDrag = null
+  ctx.view.caught = false
+  ctx.view.touching = false
+  touchScrolling.value = false
+  return true
+}
+
+function releaseHeld(): void {
+  const id = ctx.held.value
+  if (!id) {
+    holder = null
+    return
+  }
+  ctx.meshSelection?.release(id)
+  if (ctx.held.value) ctx.held.value = null
+  holder = null
+  heldInvalidated = false
+  const element = scroller.value
+  const moved = !!element && element.scrollLeft !== heldScrollLeft
+  if (moved) element.scrollLeft = heldScrollLeft
+  if (moved || ctx.view.cameraX !== heldCameraX) {
+    ctx.view.cameraX = heldCameraX
+    syncCamera()
+  }
+  drag = null
+  touchDrag = null
+  ctx.view.caught = false
+}
+
+function releaseSelection(handle: SelectionHandle): void {
+  if (holder?.token === handle.token && ctx.held.value === handle.bookId) releaseHeld()
+}
+
+function invalidateHeld(reason: RowSelectionInvalidation): void {
+  if (!ctx.held.value || heldInvalidated) return
+  heldInvalidated = true
+  const listeners = holder ? [...holder.listeners] : []
+  for (const listener of listeners) {
+    try {
+      listener(reason)
+    }
+    catch (error) {
+      console.error('[regal] row selection invalidation listener failed', error)
+    }
+  }
+  if (reason === 'removed' || reason === 'source-changed' || reason === 'unmount') releaseHeld()
+}
+
+/**
+ * The single pre-inspect selection gate (pointer, keyboard, accessible list,
+ * host). Runs the delegate synchronously before any default Regal mutation.
+ * Returns true when handled (or the row is held and the input is frozen).
+ */
+function requestSelection(book: Book, trigger: RowSelectionTrigger, origin: RowSelectionOrigin, event?: Event): boolean {
+  if (ctx.held.value) return true
+  const delegate = props.selection
+  if (!delegate) return false
+  const { selection, handle } = makeSelection(book, trigger, origin, event)
+  let handled: unknown
+  try {
+    handled = delegate(selection)
+  }
+  catch (error) {
+    console.warn('[regal] row selection delegate threw; running the default row activation instead.', error)
+    if (holder?.token === handle.token) releaseHeld()
+    return false
+  }
+  if (handled === true) return true
+  // A false/undefined delegate must leave the row exactly as before: undo a hold it may have made.
+  if (holder?.token === handle.token) releaseHeld()
+  return false
+}
+
+function onWindowResize() {
+  readVeil()
+  if (ctx.held.value) invalidateHeld('resize')
+}
+
+function onMotionPreference() {
+  if (ctx.held.value) invalidateHeld('reduced-motion')
+}
+
+watch([width, height], ([w, h], [previousW, previousH]) => {
+  if (ctx.held.value && (w !== previousW || h !== previousH)) invalidateHeld('resize')
+})
+
+watch(() => props.books, (books, previous) => {
+  const id = ctx.held.value
+  if (!id || !previous) return
+  if (!books.some(book => book.id === id)) {
+    invalidateHeld('removed')
+    return
+  }
+  const sameLayout = previous.length === books.length && previous.every((book, index) => book.id === books[index]?.id)
+  if (!sameLayout) invalidateHeld('layout')
+  else if (previous.some((book, index) => book !== books[index])) invalidateHeld('source-changed')
+})
+
+// --- WebGL availability and the fallback surface --------------------------------------
+
+/** Cheap, browser-only check; happy-dom (tests with a stubbed TresCanvas) is left to the stub. */
+function hasWebglSupport(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return true
+  if (/happy-dom/i.test(navigator.userAgent)) return true
+  if (!('WebGLRenderingContext' in window)) return false
+  try {
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('webgl2') ?? canvas.getContext('webgl')
+    if (!context) return false
+    const extension = context.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null
+    extension?.loseContext?.()
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+function isWebglFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: string, message?: string }
+  if (candidate.name === 'TresRendererError') return true
+  return /webgl/i.test(`${candidate.message ?? ''} ${String(error)}`)
+}
+
+const unavailable = ref<RowUnavailableReason | null>(hasWebglSupport() ? null : 'no-webgl')
+const fallbackReason = computed<RowUnavailableReason | null>(() => unavailable.value ?? (ctx.webglLost.value ? 'context-lost' : null))
+
+onErrorCaptured((error) => {
+  if (!isWebglFailure(error)) return undefined
+  const candidate = error as { message?: string }
+  unavailable.value = /webgl/i.test(candidate.message ?? '') ? 'no-webgl' : 'error'
+  return false
+})
+
+watch(ctx.webglLost, (lost) => {
+  if (lost) invalidateHeld('context-lost')
+})
+
+/**
+ * Host requestSelect path: the gate first, then (when unhandled) Regal's
+ * default list activation (centre when no Book is out, then take it out front).
+ */
+function hostSelect(book: Book, trigger: RowSelectionTrigger = 'host', origin: RowSelectionOrigin = 'host'): boolean {
+  if (ctx.held.value) return true
+  if (requestSelection(book, trigger, origin)) return true
+  if (!pickedId.value) centreBook(book.id, false)
+  pick.value = { bookId: book.id, face: 'front' }
+  return false
+}
+
+ctx.invalidateSelection = invalidateHeld
+ctx.selectionRequest = requestSelection
+
+defineExpose({ requestSelect: hostSelect })
 </script>
 
 <template>
   <section
     ref="root"
     class="row-card"
-    :class="{ 'row-card--picked': pickedId, 'row-card--wide': wide, [`row-card--intro-${ctx.intro.value}`]: true, 'row-card--intro-hold': !ctx.introLabels.value }"
+    :class="{ 'row-card--picked': pickedId, 'row-card--held': !!ctx.held.value, 'row-card--wide': wide, [`row-card--intro-${ctx.intro.value}`]: true, 'row-card--intro-hold': !ctx.introLabels.value }"
     :data-picked="pickedId ?? ''"
+    :data-held="ctx.held.value ?? ''"
     :data-book-count="layout.poses.length"
     :aria-label="label"
   >
@@ -776,7 +1051,7 @@ function scrub(value: number) {
       @touchend.passive="onTouch"
       @touchcancel.passive="onTouch"
       @keydown="onKey"
-      @wheel.passive="noteReader"
+      @wheel="onWheel"
     >
       <div
         class="row-card__track"
@@ -799,6 +1074,8 @@ function scrub(value: number) {
             >
               <ClientOnly>
                 <TresCanvas
+                  v-if="!unavailable"
+                  v-show="!ctx.webglLost.value"
                   class="row-card__canvas"
                   :style="{ touchAction }"
                   :alpha="true"
@@ -817,6 +1094,21 @@ function scrub(value: number) {
                     :ctx="ctx"
                   />
                 </TresCanvas>
+                <div
+                  v-if="fallbackReason"
+                  class="row-card__fallback"
+                  :data-reason="fallbackReason"
+                >
+                  <slot
+                    name="fallback"
+                    :books="books"
+                    :reason="fallbackReason"
+                  >
+                    <p class="row-card__fallback-status">
+                      3D view unavailable
+                    </p>
+                  </slot>
+                </div>
               </ClientOnly>
               <div
                 class="row-card__labels"
@@ -1139,6 +1431,28 @@ function scrub(value: number) {
 .row-card__canvas {
   position: absolute !important;
   inset: 0;
+}
+
+.row-card__fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0.75rem;
+  overflow: auto;
+}
+
+.row-card__fallback-status {
+  margin: 0;
+  color: var(--_regal-ink-faint);
+  font-size: var(--_regal-size-body);
+  text-align: center;
+}
+
+/* A held row is frozen: its scroll bar and arrows do not take input (no reflow). */
+.row-card--held :deep(.row-bar__hit),
+.row-card--held .row-card__arrow {
+  pointer-events: none;
 }
 
 /* The dates: the Stack's flat label with its leader line, above the row. */

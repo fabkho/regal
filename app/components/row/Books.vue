@@ -59,7 +59,9 @@ import { createGlintSettle, GLINT_DELAY, settledGlint } from '#layers/regal/app/
 import type { LoadedCover } from '#layers/regal/app/utils/covers/coverTextures'
 import { fromHex, toHex } from '#layers/regal/app/utils/covers/palette'
 import type { RGB } from '#layers/regal/app/utils/covers/palette'
-import type { RowContext } from '#layers/regal/app/utils/row/context'
+import type { RowContext, RowMeshSelection } from '#layers/regal/app/utils/row/context'
+import type { RowSelectionMeasure, RowSelectionRect } from '#layers/regal/app/utils/row/selection'
+import { clipRowRect, projectRowBox, rowSelectionReady, rowSelectionRect } from '#layers/regal/app/utils/row/selection'
 import { createSpin, dragSpin, glideSpin, resetSpin, spinQuaternion, startSettle, stopGlide } from '#layers/regal/app/utils/books/spin'
 import type { Spin } from '#layers/regal/app/utils/books/spin'
 import { createRowIntro, INTRO_LABELS_OVERLAP, introWindow, planRowIntro } from '#layers/regal/app/utils/row/intro'
@@ -465,6 +467,7 @@ watch(() => props.poses, (poses) => {
       applyCover(pose)
     }
   }
+  if (ctx.held.value) ctx.invalidateSelection?.('removed')
   if (ctx.pick.value.bookId && !keep.has(ctx.pick.value.bookId)) ctx.pick.value = SHELVED
 }, { immediate: true })
 
@@ -539,6 +542,130 @@ function setMesh(bookId: string, element: unknown) {
   else meshes.delete(bookId)
 }
 
+// --- Host selection: measure the real mesh, hide only it ------------------------------
+
+function elementRect(element: Element): RowSelectionRect {
+  const box = element.getBoundingClientRect()
+  return { left: box.left, top: box.top, width: box.width, height: box.height }
+}
+
+/** What of the canvas is actually visible: its rect clipped by clipping ancestors and the window. */
+function canvasClip(canvas: HTMLCanvasElement, canvasRect: RowSelectionRect): RowSelectionRect | null {
+  const clips: RowSelectionRect[] = [{ left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }]
+  let parent = canvas.parentElement
+  while (parent && parent !== document.documentElement) {
+    const style = getComputedStyle(parent)
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') clips.push(elementRect(parent))
+    parent = parent.parentElement
+  }
+  return clipRowRect(canvasRect, clips)
+}
+
+function selectionCanvas(): HTMLCanvasElement | undefined {
+  const value = renderer as unknown as { domElement?: HTMLCanvasElement } | undefined
+  return value?.domElement
+}
+
+function selectionReady(bookId: string, mesh: Mesh | undefined, canvasRect?: RowSelectionRect): boolean {
+  const resolved = canvasRect ?? (selectionCanvas() ? elementRect(selectionCanvas()!) : { left: 0, top: 0, width: 0, height: 0 })
+  return rowSelectionReady({
+    contextLost: ctx.webglLost.value,
+    intro: ctx.intro.value,
+    visible: ctx.visible.value,
+    laidOut: sizes.width.value > 0 && sizes.height.value > 0 && view.halfView > 0,
+    hasMesh: !!mesh,
+    meshVisible: !!mesh?.visible,
+    held: ctx.held.value === bookId,
+    canvasWidth: resolved.width,
+    canvasHeight: resolved.height,
+  })
+}
+
+/**
+ * The actual mesh's world box projected through the live camera into viewport
+ * CSS px, plus its pose and the camera's projection. Null when not measurable
+ * (no WebGL/context lost, intro waiting, off screen/not laid out, missing mesh,
+ * hidden mesh that is not held, or a missing book).
+ */
+function measureBook(bookId: string): RowSelectionMeasure | null {
+  if (typeof window === 'undefined') return null
+  const cam = camera.value as PerspectiveCamera | undefined
+  const canvas = selectionCanvas()
+  if (!cam || !canvas) return null
+  const canvasRect = elementRect(canvas)
+  const mesh = meshes.get(bookId)
+  if (!selectionReady(bookId, mesh, canvasRect) || !mesh) return null
+  cam.updateMatrixWorld()
+  mesh.updateWorldMatrix(true, false)
+  const corners = projectRowBox(mesh.matrixWorld.elements, cam.projectionMatrix.elements, canvasRect, cam.matrixWorldInverse.elements)
+  const rect = rowSelectionRect(corners)
+  const clip = canvasClip(canvas, canvasRect)
+  const position = new Vector3()
+  const quaternion = new Quaternion()
+  const scale = new Vector3()
+  mesh.getWorldPosition(position)
+  mesh.getWorldQuaternion(quaternion)
+  mesh.getWorldScale(scale)
+  const cameraPosition = new Vector3()
+  const cameraQuaternion = new Quaternion()
+  cam.getWorldPosition(cameraPosition)
+  cam.getWorldQuaternion(cameraQuaternion)
+  const view = cam.view?.enabled
+    ? { fullWidth: cam.view.fullWidth, fullHeight: cam.view.fullHeight, x: cam.view.offsetX, y: cam.view.offsetY, width: cam.view.width, height: cam.view.height }
+    : null
+  return {
+    bookId,
+    face: 'front',
+    rect,
+    clip,
+    corners,
+    pose: {
+      position: [position.x, position.y, position.z],
+      quaternion: [quaternion.x, quaternion.y, quaternion.z, quaternion.w],
+      thickness: Math.abs(scale.x),
+      height: Math.abs(scale.y),
+      depth: Math.abs(scale.z),
+    },
+    camera: {
+      fov: cam.fov,
+      aspect: cam.aspect,
+      position: [cameraPosition.x, cameraPosition.y, cameraPosition.z],
+      quaternion: [cameraQuaternion.x, cameraQuaternion.y, cameraQuaternion.z, cameraQuaternion.w],
+      viewOffset: view,
+    },
+    canvas: {
+      rect: canvasRect,
+      cssWidth: canvas.clientWidth || canvasRect.width,
+      cssHeight: canvas.clientHeight || canvasRect.height,
+      pixelRatio: (renderer as unknown as { getPixelRatio?: () => number }).getPixelRatio?.() ?? 1,
+    },
+    time: performance.now(),
+  }
+}
+
+/** Holds only this Book's mesh (hidden in the per-frame loop); idempotent, false if not measurable. */
+function holdBook(bookId: string): boolean {
+  if (typeof window === 'undefined') return false
+  const canvas = selectionCanvas()
+  const mesh = meshes.get(bookId)
+  if (!canvas || !mesh) return false
+  const canvasRect = elementRect(canvas)
+  if (!selectionReady(bookId, mesh, canvasRect)) return false
+  ctx.held.value = bookId
+  mesh.visible = false
+  return true
+}
+
+/** Restores a held mesh and clears the hold; idempotent, no pick/history/animation. */
+function releaseBook(bookId: string): void {
+  if (ctx.held.value !== bookId) return
+  ctx.held.value = null
+  const mesh = meshes.get(bookId)
+  if (mesh && ctx.intro.value !== 'waiting') mesh.visible = true
+}
+
+const selectionBridge: RowMeshSelection = { measure: measureBook, hold: holdBook, release: releaseBook }
+
 function setCursor(value: string) {
   const element = renderer.domElement as HTMLElement | undefined
   if (element) element.style.cursor = value
@@ -551,6 +678,7 @@ function notePointer(event: PointerEvent) {
 }
 
 function onEnter(event: BookPointerEvent) {
+  if (ctx.held.value) return
   const bookId = event.object?.userData?.bookId
   if (!bookId || pointerType === 'touch') return
   hoveredId = bookId
@@ -561,6 +689,7 @@ function onEnter(event: BookPointerEvent) {
 }
 
 function onLeave(event: BookPointerEvent) {
+  if (ctx.held.value) return
   const bookId = event.object?.userData?.bookId
   if (hoveredId === bookId) hoveredId = null
   if (hoveredBook.value === bookId) hoveredBook.value = null
@@ -814,16 +943,18 @@ function canvas() {
 }
 
 function onDown(event: PointerEvent) {
+  if (ctx.held.value) return
   const element = canvas()
   const point = element && event.button === 0 && event.isPrimary && !ctx.view.caught ? toNdc(element, event.clientX, event.clientY) : null
   press = point ? startPress(event) : null
-  aimed = point ? bookAt(group.value, camera.value, point) : null
+  const accept = (bookId: string) => bookId !== ctx.held.value
+  aimed = point ? bookAt(group.value, camera.value, point, accept) : null
   // A finger is wider than a thin Spine: a tap that misses looks a little to either side.
   if (point && !aimed && event.pointerType !== 'mouse' && element) {
     const width = element.getBoundingClientRect().width
     const [x, y] = [point.x, point.y]
     for (const px of [6, -6, 12, -12, 18, -18]) {
-      aimed = bookAt(group.value, camera.value, point.set(x + 2 * px / width, y))
+      aimed = bookAt(group.value, camera.value, point.set(x + 2 * px / width, y), accept)
       if (aimed) break
     }
     point.set(x, y)
@@ -846,6 +977,11 @@ function onDown(event: PointerEvent) {
 }
 
 function onMove(event: PointerEvent) {
+  if (ctx.held.value) {
+    press = null
+    dragging = false
+    return
+  }
   if (press) press = movePress(press, event)
   if (pressed && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > CLICK_SLOP) {
     const { bookId } = pressed
@@ -867,6 +1003,11 @@ function onMove(event: PointerEvent) {
 }
 
 function onUp(event: PointerEvent) {
+  if (ctx.held.value) {
+    press = null
+    dragging = false
+    return
+  }
   const resting = event.timeStamp - lastMoveAt >= FLICK_REST_MS
   const flicked = isFlick({ dragging, speed: dragSpeed, idleMs: event.timeStamp - lastMoveAt })
   // Held still before letting go: no glide.
@@ -882,7 +1023,14 @@ function onUp(event: PointerEvent) {
   press = null
   const element = canvas()
   if (!element || event.target !== element || !isClick(ended, event)) return
-  ctx.pick.value = clickAt(ctx.pick.value, aimed, 'put-back')
+  const current = ctx.pick.value
+  // A host selection delegate intercepts opening/swapping a Book before Regal's
+  // own Pick mutation; a click on the same Book stays a flip, empty space a put-away.
+  if (aimed && aimed !== current.bookId) {
+    const book = booksById.value.get(aimed)
+    if (book && ctx.selectionRequest?.(book, 'pointer', 'canvas', event)) return
+  }
+  ctx.pick.value = clickAt(current, aimed, 'put-back')
 }
 
 function onCancel() {
@@ -891,10 +1039,11 @@ function onCancel() {
 }
 
 function onKey(event: KeyboardEvent) {
-  if (event.key === 'Escape' && pickedId.value) putAway()
+  if (event.key === 'Escape' && pickedId.value && !ctx.held.value) putAway()
 }
 
 onMounted(() => {
+  ctx.meshSelection = selectionBridge
   canvas()?.addEventListener('pointerdown', onDown)
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
@@ -1015,6 +1164,7 @@ onBeforeRender(({ delta }) => {
   const cam = camera.value as PerspectiveCamera | undefined
   const ease = 1 - Math.exp(-seconds * 12)
   const blocked = !!pickedId.value
+  const heldId = ctx.held.value
   const still = reduced.value
   // As the Stack (useScrollHighlight): the riffle runs while the scroll leads;
   // a resting mouse takes over with hover until the row is scrolled again.
@@ -1044,13 +1194,17 @@ onBeforeRender(({ delta }) => {
     if (!mesh) continue
     const motion = motionFor(pose.bookId)
     const isPicked = pickedId.value === pose.bookId
+    const isHeld = heldId === pose.bookId
     const frozen = isPicked || motion.pick.value > 0
 
-    const focusAim = riffleOn && !frozen ? targetAmount(pose.x - target) : 0
-    motion.focus = still ? focusAim : approach(motion.focus, focusAim, RIFFLE.rate, seconds)
-    const hovered = pointerId === pose.bookId && !frozen ? 1 : 0
-    motion.hover += (hovered - motion.hover) * ease
-    if (Math.abs(motion.hover - hovered) < 0.001) motion.hover = hovered
+    // A held Book keeps its pose exactly (measure stays valid; other Books carry on untouched).
+    if (!isHeld) {
+      const focusAim = riffleOn && !frozen ? targetAmount(pose.x - target) : 0
+      motion.focus = still ? focusAim : approach(motion.focus, focusAim, RIFFLE.rate, seconds)
+      const hovered = pointerId === pose.bookId && !frozen ? 1 : 0
+      motion.hover += (hovered - motion.hover) * ease
+      if (Math.abs(motion.hover - hovered) < 0.001) motion.hover = hovered
+    }
 
     basePosition.set(pose.x, pose.y, pose.z)
     baseQuaternion.setFromEuler(euler.set(pose.rotation[0], pose.rotation[1], pose.rotation[2]))
@@ -1074,7 +1228,7 @@ onBeforeRender(({ delta }) => {
       size = offset ? offset.scale : 0
       if (offset) basePosition.x += offset.dx
     }
-    mesh.visible = size > 0.001
+    mesh.visible = size > 0.001 && !isHeld
     mesh.scale.set(pose.thickness * size, pose.height * size, pose.depth * size)
 
     const pick = motion.pick.value
@@ -1128,7 +1282,7 @@ onBeforeRender(({ delta }) => {
       applyShine(entry.cover, shine)
       applyShine(entry.back, shine)
     }
-    if ((hoveredId === pose.bookId || focusId === pose.bookId) && motion.glint.value < 1 && !isPicked) glintBook = { mesh, pose, motion }
+    if ((hoveredId === pose.bookId || focusId === pose.bookId) && motion.glint.value < 1 && !isPicked && !isHeld) glintBook = { mesh, pose, motion }
   }
 
   const light = glintLight.value
@@ -1148,6 +1302,8 @@ onBeforeRender(({ delta }) => {
 })
 
 onBeforeUnmount(() => {
+  if (ctx.held.value && meshes.has(ctx.held.value)) ctx.invalidateSelection?.('unmount')
+  if (ctx.meshSelection === selectionBridge) ctx.meshSelection = null
   canvas()?.removeEventListener('pointerdown', onDown)
   window.removeEventListener('pointermove', onMove)
   window.removeEventListener('pointerup', onUp)
