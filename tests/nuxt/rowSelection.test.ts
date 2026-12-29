@@ -120,7 +120,8 @@ describe('RegalBooksRow selection gate', () => {
     const calls = fakeMesh(card)
     card.ctx.focused.value = BOOK.id
     const scroller = wrapper.find('.row-card__scroller')
-    scroller.element.focus()
+    const scrollerElement = scroller.element as HTMLElement
+    scrollerElement.focus()
     const beforeActive = document.activeElement
     const beforeHistory = { length: history.length, state: JSON.stringify(history.state) }
     const beforeScroll = scroller.element.scrollLeft

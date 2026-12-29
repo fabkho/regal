@@ -33,11 +33,17 @@ export interface RowSelectionRect {
 /** A viewport CSS px point. */
 export type RowSelectionPoint = [number, number]
 
+/** A point in the unit box's local mesh space (metres), before the mesh matrix. */
+export type RowSelectionLocalPoint = [number, number, number]
+
 /** The orientated box's faces, as Three's BoxGeometry material order names them. */
 export type RowSelectionFace = 'front' | 'back' | 'spine' | 'fore' | 'head' | 'tail'
 
 /** Projected corners of each face: 4 points in the fixed order documented above. */
 export type RowSelectionCorners = Record<RowSelectionFace, [RowSelectionPoint, RowSelectionPoint, RowSelectionPoint, RowSelectionPoint]>
+
+/** Local corners of each face on the unit box: 4 points in the fixed order documented above. */
+export type RowSelectionLocalCorners = Record<RowSelectionFace, [RowSelectionLocalPoint, RowSelectionLocalPoint, RowSelectionLocalPoint, RowSelectionLocalPoint]>
 
 /** The camera's view offset when broken out (null in the card). */
 export interface RowSelectionViewOffset {
@@ -109,7 +115,7 @@ export interface RowSelection {
 export type RowSelectionDelegate = (selection: RowSelection) => boolean
 
 /** The faces' local corners on the unit BoxGeometry (1×1×1, scaled by the mesh matrix). */
-export const ROW_SELECTION_FACE_LOCAL_CORNERS: RowSelectionCorners = {
+export const ROW_SELECTION_FACE_LOCAL_CORNERS: RowSelectionLocalCorners = {
   // +x cover face, seen from +x: right is -z, up is +y.
   front: [
     [0.5, -0.5, 0.5],
